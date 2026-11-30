@@ -294,9 +294,9 @@ Required when `runtime` is `docker` or `podman`. Must specify either `image` or 
 | `pull_policy` | `always`, `missing` (default), or `never` |
 
 ::: warning Container security floor
-By default, dicode rejects Docker and Podman task configurations that use host networking, dangerous Linux capabilities, insecure `security_opt` values, or bind mounts to sensitive system paths. Tasks with such configuration will fail at start time with a descriptive error.
+By default, dicode rejects Docker and Podman task configurations that use host networking, dangerous Linux capabilities, insecure `security_opt` values, or bind mounts to [sensitive host paths](/getting-started/configuration#bind-mount-sources). Tasks with such configuration will fail at start time with a descriptive error.
 
-To opt in to a specific exception, add a `container_security:` block to `dicode.yaml` — see [Container Security](/getting-started/configuration#container-security). Named and anonymous volumes (not host bind-mounts) are always allowed.
+To opt in to a specific exception, add a `container_security:` block to `dicode.yaml` — see [Container Security](/getting-started/configuration#container-security). Named and anonymous volumes (not host bind-mounts) are always allowed, except a one-part Windows drive spec such as `C:\data`, which is treated as a host path and denied by default.
 :::
 
 ## WebUI navigation

@@ -393,15 +393,15 @@ Docker and Podman tasks are subject to a **container security floor**: dangerous
 container_security:
   allow_host_network: false          # allow network_mode: host (default: false)
   allow_insecure_security_opt: false # allow seccomp=unconfined / apparmor=unconfined (default: false)
-  allowed_cap_add: []                # cap_add values the operator permits, e.g. ["NET_BIND_SERVICE"]
-  allowed_volume_roots: []           # additional host paths allowed as bind-mount sources
+  allowed_cap_add: []                # cap_add values the operator permits, e.g. ["SYS_PTRACE"]
+  allowed_volume_roots: []           # when set, a strict allowlist: every bind-mount source must be inside one of these roots
 ```
 
 **Rejected by default:**
 - `network_mode: host` / `container:` / `ns:`
 - Dangerous capabilities: `ALL`, `SYS_ADMIN`, `SYS_PTRACE`, `SYS_MODULE`, `SYS_RAWIO`, `SYS_BOOT`, `SYS_TIME`, `NET_ADMIN`, `DAC_READ_SEARCH`, `DAC_OVERRIDE`, `BPF`, `SYSLOG`
-- `security_opt`: `seccomp=unconfined`, `apparmor=unconfined`, `label=disable`, `systempaths=unconfined`
-- Bind mounts resolving to sensitive system paths (`/proc`, `/sys`, `/etc`, `/dev`, `/boot`, `/root`, `/run`, `/var/run`, `/var/lib/docker`, `/var/lib/containers`) or Docker/Podman sockets
+- `security_opt`: `seccomp=unconfined`, `apparmor=unconfined`, `label=disable`, `systempaths=unconfined`, `unmask=…`
+- Bind mounts of sensitive host paths, engine sockets, relative paths and Windows drive paths — see [Bind-mount sources](#bind-mount-sources)
 
 A task that uses one of these configurations will have its run aborted with a descriptive error. To allow it, add the corresponding opt-in to `container_security` in your `dicode.yaml`.
 
@@ -412,7 +412,46 @@ container_security:
   allow_host_network: true
 ```
 
-Named and anonymous volumes (not host bind-mounts) are always allowed.
+Named and anonymous volumes (not host bind-mounts) are always allowed, with one exception: a one-part Windows drive spec such as `C:\data` is treated as a drive path and denied by default, because podman on Windows reads it as a host path. `x:/data` (and, off Windows, `x:/data:ro`) is the one-letter named volume `x`.
+
+### Bind-mount sources
+
+With `allowed_volume_roots` empty (the default), a bind-mount source is allowed unless it matches the built-in denylist. Sources are `..`-cleaned and checked both as written and after symlink resolution. The denylist covers:
+
+- `/` itself, and everything under `/proc`, `/sys`, `/etc`, `/dev`, `/boot`, `/root`, `/run`, `/var/run`, `/var/lib/docker`, `/var/lib/containers`, `/var/lib/containerd`, `/var/lib/buildkit`, `/var/lib/cri-o`, `/var/snap/docker`
+- macOS: `/private/etc`, `/private/var/run`, `/var/root`, `/private/var/root`, `/System/Volumes/Data`, and the podman machine socket directory `$TMPDIR/podman`. On a macOS daemon the denylist ignores case, as APFS does.
+- Every **parent** of a denylisted path, such as `/var`, `/var/lib` or `/private`
+- Per-user engine directories under `/home/<user>`, `/Users/<user>` or `/var/home/<user>`, and their parents below the home: `~/.docker`, `~/Library/Containers/com.docker.docker`, `~/.local/share/containers`, `~/.local/share/docker`, `~/.config/containers`, `~/.colima`, `~/.rd`, `~/.lima`, `~/.orbstack`
+- Control sockets by case-insensitive name: `docker_engine`, or any `*.sock` containing `docker`, `podman`, `containerd`, `crio` or `buildkit`
+- Sources that pass through a symlink to a missing target (the engine would create it), and sources that can't be resolved (`EACCES`, `ELOOP`, …)
+- Sources with leading or trailing whitespace, and relative sources (`./x`, `../x`, `~/x`)
+- Windows drive paths and drive-relative specs — see [Windows hosts](#windows-hosts)
+
+The engine's [Container Security Floor](https://github.com/dicode-ayo/dicode-core/blob/main/docs/concepts/security.md#container-security-floor) is the authoritative, always-current list.
+
+### Strict allowlist (`allowed_volume_roots`)
+
+A non-empty `allowed_volume_roots` switches to **strict allowlist mode**: every bind-mount source must resolve inside one of the listed roots, and anything else is denied. A source inside an explicitly listed root is allowed even if it is on the denylist, so list only the directories tasks actually need.
+
+```yaml
+container_security:
+  allowed_volume_roots:
+    - /srv/dicode-data
+```
+
+Roots must be absolute: POSIX roots (`/srv/x`) and Windows drive roots (`C:\srv`, `C:/srv`) are accepted on every OS. UNC roots (`\\server\share`, `//server/share`) are rejected when the config loads. A POSIX root only admits POSIX sources, and a drive root only admits drive sources.
+
+### Windows hosts
+
+- `C:\Users\x:/data` and `C:/Users/x:/data` are host paths, never a named volume `C`. Drive-path sources are **denied by default** and admitted only under a drive-letter `allowed_volume_roots` entry such as `C:\srv`.
+- Drive-relative specs (`C:foo:/data`, `C::/data`) are always denied.
+- POSIX sources are judged in the container engine's namespace on every daemon OS, so on a Windows daemon `/etc:/x` names the `/etc` of the engine's Linux VM and is denied as on Linux.
+- On a Windows daemon, the Docker Desktop / WSL drive spellings `/c/…`, `//c/…`, `/mnt/c/…`, `/mnt/host/c/…`, `/run/desktop/mnt/host/c/…` and `/host_mnt/c/…` count as the drive path `C:\…`, both as sources and as `allowed_volume_roots` entries.
+- Also on a Windows daemon, these are denied even under an allowed POSIX root: the parents of the drive mounts (`/mnt`, `/mnt/host`, `/host_mnt`, `/run/desktop/mnt/host`, `/`), anything under `/mnt/wsl` or `/mnt/wslg`, UNC and named-pipe sources (`//server/share`, `//./pipe/docker_engine`), and POSIX sources containing `\`.
+
+### Known gaps
+
+The denylist catches the engine directories inside a home directory, but not a mount of the **whole home directory** (for example `/home/alice:/data`), which still exposes them ([dicode-core#946](https://github.com/dicode-ayo/dicode-core/issues/946)). If your task sources aren't fully trusted, set `allowed_volume_roots` so only the directories you list can be mounted.
 
 ## Config variables
 
