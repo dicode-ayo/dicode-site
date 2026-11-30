@@ -416,12 +416,12 @@ Named and anonymous volumes (not host bind-mounts) are always allowed, with one 
 
 ### Bind-mount sources
 
-With `allowed_volume_roots` empty (the default), a bind-mount source is allowed unless it matches the built-in denylist. Sources are `..`-cleaned and checked both as written and after symlink resolution. The denylist covers:
+With `allowed_volume_roots` empty (the default), a bind-mount source is allowed unless it matches the built-in denylist. Sources are `..`-cleaned and checked both as written and, where they name the daemon host's own filesystem (POSIX sources on Linux/macOS), after symlink resolution. The denylist covers:
 
 - `/` itself, and everything under `/proc`, `/sys`, `/etc`, `/dev`, `/boot`, `/root`, `/run`, `/var/run`, `/var/lib/docker`, `/var/lib/containers`, `/var/lib/containerd`, `/var/lib/buildkit`, `/var/lib/cri-o`, `/var/snap/docker`
-- macOS: `/private/etc`, `/private/var/run`, `/var/root`, `/private/var/root`, `/System/Volumes/Data`, and the podman machine socket directory `$TMPDIR/podman`. On a macOS daemon the denylist ignores case, as APFS does.
+- The macOS system paths `/private/etc`, `/private/var/run`, `/var/root`, `/private/var/root` and `/System/Volumes/Data` (denied on every OS). On a macOS daemon, also the podman machine socket directory `$TMPDIR/podman` and its parents under `/var/folders`, and the whole denylist ignores case, as APFS does.
 - Every **parent** of a denylisted path, such as `/var`, `/var/lib` or `/private`
-- Per-user engine directories under `/home/<user>`, `/Users/<user>` or `/var/home/<user>`, and their parents below the home: `~/.docker`, `~/Library/Containers/com.docker.docker`, `~/.local/share/containers`, `~/.local/share/docker`, `~/.config/containers`, `~/.colima`, `~/.rd`, `~/.lima`, `~/.orbstack`
+- Per-user engine directories under `/home/<user>`, `/Users/<user>` or `/var/home/<user>`, and their parents below the home: `~/.docker`, `~/Library/Containers/com.docker.docker`, `~/.local/share/containers`, `~/.local/share/docker`, `~/.config/containers`, `~/.colima`, `~/.rd`, `~/.lima`, `~/.orbstack`. Engine socket and state paths such as `.docker/run`, `.docker/config.json`, `.local/share/containers` or `.colima` are denied wherever they appear, whatever the home directory is.
 - Control sockets by case-insensitive name: `docker_engine`, or any `*.sock` containing `docker`, `podman`, `containerd`, `crio` or `buildkit`
 - Sources that pass through a symlink to a missing target (the engine would create it), and sources that can't be resolved (`EACCES`, `ELOOP`, …)
 - Sources with leading or trailing whitespace, and relative sources (`./x`, `../x`, `~/x`)
@@ -431,7 +431,7 @@ The engine's [Container Security Floor](https://github.com/dicode-ayo/dicode-cor
 
 ### Strict allowlist (`allowed_volume_roots`)
 
-A non-empty `allowed_volume_roots` switches to **strict allowlist mode**: every bind-mount source must resolve inside one of the listed roots, and anything else is denied. A source inside an explicitly listed root is allowed even if it is on the denylist, so list only the directories tasks actually need.
+A non-empty `allowed_volume_roots` switches to **strict allowlist mode**: every bind-mount source must resolve inside one of the listed roots, and anything else is denied. A source inside an explicitly listed root is allowed even if it is on the denylist, so list only the directories tasks actually need. A root also matches through its symlink target, but a source admitted only that way is still checked against the denylist.
 
 ```yaml
 container_security:
@@ -439,19 +439,19 @@ container_security:
     - /srv/dicode-data
 ```
 
-Roots must be absolute: POSIX roots (`/srv/x`) and Windows drive roots (`C:\srv`, `C:/srv`) are accepted on every OS. UNC roots (`\\server\share`, `//server/share`) are rejected when the config loads. A POSIX root only admits POSIX sources, and a drive root only admits drive sources.
+Roots must be absolute: POSIX roots (`/srv/x`) and Windows drive roots (`C:\srv`, `C:/srv`) are accepted on every OS. UNC roots (`\\server\share`, `//server/share`) are rejected when the config loads. A POSIX root only admits POSIX sources, and a drive root only admits drive sources, except that on a Windows daemon a POSIX drive-alias root such as `/mnt/c/srv` counts as the drive root `C:\srv` (see below).
 
 ### Windows hosts
 
-- `C:\Users\x:/data` and `C:/Users/x:/data` are host paths, never a named volume `C`. Drive-path sources are **denied by default** and admitted only under a drive-letter `allowed_volume_roots` entry such as `C:\srv`.
+- `C:\Users\x:/data` and `C:/Users/x:/data` are host paths, never a named volume `C`. Drive-path sources are **denied by default** and admitted only under a drive-letter `allowed_volume_roots` entry such as `C:\srv` (or, on a Windows daemon, a drive-alias root such as `/mnt/c/srv`).
 - Drive-relative specs (`C:foo:/data`, `C::/data`) are always denied.
 - POSIX sources are judged in the container engine's namespace on every daemon OS, so on a Windows daemon `/etc:/x` names the `/etc` of the engine's Linux VM and is denied as on Linux.
 - On a Windows daemon, the Docker Desktop / WSL drive spellings `/c/…`, `//c/…`, `/mnt/c/…`, `/mnt/host/c/…`, `/run/desktop/mnt/host/c/…` and `/host_mnt/c/…` count as the drive path `C:\…`, both as sources and as `allowed_volume_roots` entries.
-- Also on a Windows daemon, these are denied even under an allowed POSIX root: the parents of the drive mounts (`/mnt`, `/mnt/host`, `/host_mnt`, `/run/desktop/mnt/host`, `/`), anything under `/mnt/wsl` or `/mnt/wslg`, UNC and named-pipe sources (`//server/share`, `//./pipe/docker_engine`), and POSIX sources containing `\`.
+- Also on a Windows daemon, these are denied even under an allowed POSIX root: the parents of the drive mounts (`/mnt`, `/mnt/host`, `/host_mnt`, `/run/desktop/mnt/host`, `/`), anything under those directories, `/mnt/wsl` or `/mnt/wslg` that is not a drive alias, UNC and named-pipe sources (`//server/share`, `//./pipe/docker_engine`), and POSIX sources containing `\`.
 
 ### Known gaps
 
-The denylist catches the engine directories inside a home directory, but not a mount of the **whole home directory** (for example `/home/alice:/data`), which still exposes them ([dicode-core#946](https://github.com/dicode-ayo/dicode-core/issues/946)). If your task sources aren't fully trusted, set `allowed_volume_roots` so only the directories you list can be mounted.
+The denylist catches the engine directories inside a home directory, but not a mount of the **whole home directory** (for example `/home/alice:/data`) or of the directory holding the homes (`/home`, `/Users`, `/var/home`), which still exposes them ([dicode-core#946](https://github.com/dicode-ayo/dicode-core/issues/946)). If your task sources aren't fully trusted, set `allowed_volume_roots` so only the directories you list can be mounted.
 
 ## Config variables
 
