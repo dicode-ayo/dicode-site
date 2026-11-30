@@ -392,7 +392,7 @@ Docker and Podman tasks are subject to a **container security floor**: dangerous
 ```yaml
 container_security:
   allow_host_network: false          # allow network_mode: host (default: false)
-  allow_insecure_security_opt: false # allow seccomp=unconfined / apparmor=unconfined (default: false)
+  allow_insecure_security_opt: false # allow seccomp/apparmor=unconfined, label=disable, systempaths=unconfined, unmask=… (default: false)
   allowed_cap_add: []                # cap_add values the operator permits, e.g. ["SYS_PTRACE"]
   allowed_volume_roots: []           # when set, a strict allowlist: every bind-mount source must be inside one of these roots
 ```
@@ -416,7 +416,7 @@ Named and anonymous volumes (not host bind-mounts) are always allowed, with one 
 
 ### Bind-mount sources
 
-With `allowed_volume_roots` empty (the default), a bind-mount source is allowed unless it matches the built-in denylist. Sources are `..`-cleaned and checked both as written and, where they name the daemon host's own filesystem (POSIX sources on Linux/macOS, drive-letter sources on Windows), after symlink resolution. The denylist covers:
+With `allowed_volume_roots` empty (the default), a bind-mount source is allowed unless it matches the built-in denylist. Sources are `..`-cleaned and checked both as written and, on a Linux/macOS daemon, after symlink resolution. The denylist covers:
 
 - `/` itself, and everything under `/proc`, `/sys`, `/etc`, `/dev`, `/boot`, `/root`, `/run`, `/var/run`, `/var/lib/docker`, `/var/lib/containers`, `/var/lib/containerd`, `/var/lib/buildkit`, `/var/lib/cri-o`, `/var/snap/docker`
 - The macOS system paths `/private/etc`, `/private/var/run`, `/var/root`, `/private/var/root` and `/System/Volumes/Data` (denied on every OS). On a macOS daemon, also the podman machine socket directory `$TMPDIR/podman` and its parents under `/var/folders`, and the whole denylist ignores case, as APFS does.
@@ -425,14 +425,14 @@ With `allowed_volume_roots` empty (the default), a bind-mount source is allowed 
 - Control sockets by case-insensitive name: `docker_engine`, or any `*.sock` containing `docker`, `podman`, `containerd`, `crio` or `buildkit`
 - Sources that pass through a symlink to a missing target (the engine would create it), and sources that can't be resolved (`EACCES`, `ELOOP`, …)
 - Sources with leading or trailing whitespace, and relative sources (`./x`, `../x`, `~/x`)
-- On a Windows daemon, any source with a `pipe` path segment
+- On a Windows daemon, any POSIX source with a `pipe` path segment
 - Windows drive paths and drive-relative specs — see [Windows hosts](#windows-hosts)
 
 The engine's [Container Security Floor](https://github.com/dicode-ayo/dicode-core/blob/main/docs/concepts/security.md#container-security-floor) is the authoritative, always-current list.
 
 ### Strict allowlist (`allowed_volume_roots`)
 
-A non-empty `allowed_volume_roots` switches to **strict allowlist mode**: every bind-mount source must resolve inside one of the listed roots, and anything else is denied. A source inside an explicitly listed root is allowed even if it is on the denylist, so list only the directories tasks actually need. A root also matches through its symlink target, but a source admitted only that way is still checked against the denylist.
+A non-empty `allowed_volume_roots` switches to **strict allowlist mode**: every bind-mount source must resolve inside one of the listed roots, and anything else is denied. A source inside an explicitly listed root is allowed even if it is on the sensitive-path denylist, so list only the directories tasks actually need. Whitespace, relative, dangling-symlink and unresolvable sources stay denied, as do the Windows-only cases below. A root also matches through its symlink target (unless that target is a filesystem root), but a source admitted only that way is still checked against the denylist. On Windows, drive-letter sources and roots are symlink- and junction-resolved before matching.
 
 ```yaml
 container_security:
@@ -448,7 +448,7 @@ Roots must be absolute: POSIX roots (`/srv/x`) and Windows drive roots (`C:\srv`
 - Drive-relative specs (`C:foo:/data`, `C::/data`) are always denied.
 - POSIX sources are judged in the container engine's namespace on every daemon OS, so on a Windows daemon `/etc:/x` names the `/etc` of the engine's Linux VM and is denied as on Linux.
 - On a Windows daemon, the Docker Desktop / WSL drive spellings `/c/…`, `//c/…`, `/mnt/c/…`, `/mnt/host/c/…`, `/run/desktop/mnt/host/c/…` and `/host_mnt/c/…` count as the drive path `C:\…`, both as sources and (except `//c/…`, which is rejected as a UNC root) as `allowed_volume_roots` entries.
-- Also on a Windows daemon, these are denied even under an allowed POSIX root: the drive-mount directories `/mnt/host`, `/host_mnt`, `/run/desktop/mnt/host`, `/mnt/wsl` and `/mnt/wslg`, anything under them that is not a drive alias, and their parents (`/mnt`, `/run`, `/`), UNC and named-pipe sources (`//server/share`, `//./pipe/docker_engine`), and POSIX sources containing `\`.
+- Also on a Windows daemon, these are denied even under an allowed POSIX root: the drive-mount directories `/mnt/host`, `/host_mnt`, `/run/desktop/mnt/host`, `/mnt/wsl` and `/mnt/wslg`, anything under them that is not a drive alias, and every parent of them (such as `/mnt`, `/run`, `/run/desktop` and `/`), UNC and named-pipe sources (`//server/share`, `//./pipe/docker_engine`), and POSIX sources containing `\`.
 
 ### Known gaps
 
